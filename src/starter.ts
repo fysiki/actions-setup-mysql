@@ -62,6 +62,7 @@ export async function startMySQL(
   mysql: installer.MySQL,
   cnf: string,
   rootPassword: string,
+  bindAddress = "*",
 ): Promise<MySQLState> {
   // configure mysqld
   const baseDir = await mkdtemp();
@@ -173,7 +174,11 @@ export async function startMySQL(
       core.info("start MySQL database");
       const subprocess = child_process.spawn(
         path.join(mysql.toolPath, "bin", `mysqld${binExt}`),
-        [`--defaults-file=${baseDir}${sep}etc${sep}my.cnf`, "--user=root", "--bind-address=*"],
+        [
+          `--defaults-file=${baseDir}${sep}etc${sep}my.cnf`,
+          "--user=root",
+          `--bind-address=${bindAddress}`,
+        ],
         {
           detached: true,
           stdio: ["ignore", out.fd, err.fd],
@@ -357,7 +362,11 @@ async function verboseHelp(mysql: installer.MySQL): Promise<string> {
 // based on https://dev.mysql.com/doc/refman/8.0/en/creating-ssl-files-using-openssl.html
 async function setupTls(mysql: installer.MySQL, baseDir: string): Promise<void> {
   const datadir = `${baseDir}${sep}var`;
-  const openssl = `${mysql.toolPath}${sep}bin${sep}openssl${binExt}`;
+  const bundledOpenSSL = `${mysql.toolPath}${sep}bin${sep}openssl${binExt}`;
+  const openssl =
+    os.platform() === "linux" && !fs.existsSync(bundledOpenSSL)
+      ? await io.which("openssl", true)
+      : bundledOpenSSL;
   const options: exec.ExecOptions = {};
 
   process.env["LD_LIBRARY_PATH"] = `${mysql.toolPath}${sep}lib`;

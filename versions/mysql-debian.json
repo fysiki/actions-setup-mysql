@@ -1,0 +1,11 @@
+[
+  {
+    "arch": "x64",
+    "distribution": "mysql",
+    "os": "debian-13",
+    "sha256": "d0142fc30e04bae7f15a46567238adf8956acccd35c5bca6e448322644536e3d",
+    "url": "https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.9-linux-glibc2.28-x86_64-minimal.tar.xz",
+    "version": "8.4.9",
+    "archiveFormat": "oracle-tar-xz"
+  }
+]

@@ -149,3 +149,49 @@ The path to the directory in which the server-specific my.cnf file resides.
 ### `LIBMYSQL_PLUGIN_DIR`
 
 Directory in which to look for client plugins.
+
+## FizzUp fork: Debian 13 x64
+
+This fork adds MySQL 8.4.9 on Debian 13/x64, using Oracle's official
+Linux generic glibc 2.28 minimal archive. It does not rebuild MySQL.
+Other platforms keep the upstream catalogue and defaults.
+
+Preinstall the Debian packages `xz-utils openssl libaio1t64 libnuma1 libncurses6`.
+The runner must have a writable toolcache. The action does not invoke sudo or
+install system packages. Debian 12/14, ARM and MariaDB on Debian are not covered
+by this addition.
+
+```yaml
+- uses: fysiki/actions-setup-mysql@v1
+  with:
+    mysql-version: "8.4"
+    bind-address: "127.0.0.1"
+    my-cnf: |
+      mysqlx=0
+```
+
+`bind-address` controls the classic protocol only. `mysqlx=0` disables the
+separate MySQL X listener for this CI example. The upstream default bind address
+(`*`) is preserved for existing callers; local-only CI must opt in explicitly.
+Do not use an empty root password on a network-exposed instance.
+
+The Debian catalogue is maintained separately in `versions/mysql-debian.json`
+so the upstream catalogue update script cannot remove it. Only 8.4.9 is currently
+listed for Debian; `8.4` selects it rather than dynamically fetching newer fixes.
+Updates require adding a verified official archive and digest to that catalogue,
+rebuilding `dist`, and requalifying on Debian.
+
+Archive provenance: Oracle PGP signature verified with primary fingerprint
+`BCA43417C3B485DD128EC6D4B7B3B788A8D3785C`; SHA-256
+`d0142fc30e04bae7f15a46567238adf8956acccd35c5bca6e448322644536e3d`.
+Archive: <https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.9-linux-glibc2.28-x86_64-minimal.tar.xz>
+(signature at the same URL with `.asc` appended).
+
+The toolcache namespace is `mysql-debian-13`, isolated from upstream binaries.
+A `lib/private/libaio.so.1` alias points to Debian's `libaio.so.1t64` on x86_64;
+no system symlink or linker configuration is changed. Oracle does not bundle an
+OpenSSL CLI in this archive, so this fork uses the system OpenSSL CLI on Linux
+when the bundled CLI is absent. Initialization and post-action cleanup remain
+the upstream implementation.
+
+Prepared for qualification, not yet validated on a Debian runner.

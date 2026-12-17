@@ -17,6 +17,9 @@ inputs:
   my-cnf:
     description: "my.cnf settings for mysqld"
     default: ""
+  bind-address:
+    description: "Bind address for the classic MySQL protocol; configure MySQL X separately."
+    default: "*"
   root-password:
     description: "password for the root user"
   user:

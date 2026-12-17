@@ -6,6 +6,8 @@ import * as semver from "semver";
 import * as crypto from "crypto";
 import * as tc from "@actions/tool-cache";
 import mysqlVersions from "../versions/mysql.json" with { type: "json" };
+import debianVersions from "../versions/mysql-debian.json" with { type: "json" };
+import { getDebianPlatform, prepareDebianRuntime } from "./debian.js";
 import mariadbVersions from "../versions/mariadb.json" with { type: "json" };
 
 const osPlat = os.platform();
@@ -19,6 +21,7 @@ interface Version {
   sha256: string;
   url: string;
   version: string;
+  archiveFormat?: string;
 }
 
 export interface MySQL {
@@ -35,7 +38,12 @@ function determineVersion(distribution: string, version: string): Version {
     distribution = "mariadb";
     version = version.substring("mariadb-".length);
   }
-  const availableVersions = distribution === "mysql" ? mysqlVersions : mariadbVersions;
+  const availableVersions =
+    distribution === "mysql"
+      ? virtualEnv === "debian-13"
+        ? debianVersions
+        : mysqlVersions
+      : mariadbVersions;
   for (const v of availableVersions) {
     if (
       v.arch == osArch &&
@@ -45,7 +53,7 @@ function determineVersion(distribution: string, version: string): Version {
       return v;
     }
   }
-  throw new Error("unable to get latest version");
+  throw new Error(`No ${distribution} ${version} binary for ${virtualEnv}/${osArch} (${osPlat})`);
 }
 
 export async function getMySQL(
@@ -57,24 +65,29 @@ export async function getMySQL(
 
   // check cache
   let toolPath: string;
-  toolPath = tc.find(selected.distribution, selected.version);
+  const cacheName =
+    selected.os === "debian-13" ? `${selected.distribution}-debian-13` : selected.distribution;
+  toolPath = tc.find(cacheName, selected.version);
 
   if (!toolPath) {
     // download, extract, cache
-    toolPath = await acquireMySQL(selected);
+    toolPath = await acquireMySQL(selected, cacheName);
     core.debug(`MySQL tool is cached under ${toolPath}`);
   }
 
   //
   // prepend the tools path. instructs the agent to prepend for future tasks
   //
+  if (selected.os === "debian-13") {
+    prepareDebianRuntime(toolPath);
+  }
   const bin = path.join(toolPath, "bin");
   core.addPath(bin);
 
   return { distribution: selected.distribution, version: selected.version, toolPath };
 }
 
-async function acquireMySQL(version: Version): Promise<string> {
+async function acquireMySQL(version: Version, cacheName: string): Promise<string> {
   //
   // Download - a tool installer intimately knows how to get the tool (and construct urls)
   //
@@ -103,13 +116,27 @@ async function acquireMySQL(version: Version): Promise<string> {
   }
 
   //
-  // Extract Zstandard compressed tar
+  // Oracle generic archives have one top-level directory, unlike build-mysql.
   //
-  const extPath = version.url.endsWith(".zip")
-    ? await tc.extractZip(downloadPath)
-    : await tc.extractTar(downloadPath, "", ["--use-compress-program", "zstd -d --long=30", "-x"]);
+  const extPath =
+    version.archiveFormat === "oracle-tar-xz"
+      ? await tc.extractTar(downloadPath, "", ["-xJ", "--strip-components=1"])
+      : version.url.endsWith(".zip")
+        ? await tc.extractZip(downloadPath)
+        : await tc.extractTar(downloadPath, "", [
+            "--use-compress-program",
+            "zstd -d --long=30",
+            "-x",
+          ]);
 
-  return await tc.cacheDir(extPath, version.distribution, version.version);
+  if (version.archiveFormat === "oracle-tar-xz") {
+    for (const program of ["mysql", "mysqld", "mysqladmin"]) {
+      if (!fs.existsSync(path.join(extPath, "bin", program))) {
+        throw new Error(`MySQL archive is missing bin/${program}`);
+      }
+    }
+  }
+  return await tc.cacheDir(extPath, cacheName, version.version);
 }
 
 async function calculateDigest(filename: string, algorithm: string): Promise<string> {
@@ -128,6 +155,12 @@ function getImageOS(): string {
 }
 
 function getVirtualEnvironmentName(): string {
+  if (osPlat === "linux" && fs.existsSync("/etc/os-release")) {
+    const debian = getDebianPlatform(fs.readFileSync("/etc/os-release", "utf8"));
+    if (debian !== "unknown") {
+      return debian;
+    }
+  }
   const imageOS = getImageOS();
 
   let match = imageOS.match(/^ubuntu(\d+)/); // e.g. ubuntu18

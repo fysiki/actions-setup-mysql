@@ -10,6 +10,7 @@ async function run(): Promise<void> {
     const autoStart = core.getBooleanInput("auto-start");
     const cnf = core.getInput("my-cnf");
     const rootPassword = core.getInput("root-password");
+    const bindAddress = core.getInput("bind-address");
     const user = core.getInput("user");
     const password = core.getInput("password");
 
@@ -18,7 +19,7 @@ async function run(): Promise<void> {
     });
 
     if (autoStart) {
-      const state = await starter.startMySQL(mysql, cnf, rootPassword);
+      const state = await starter.startMySQL(mysql, cnf, rootPassword, bindAddress);
       if (user) {
         await core.group("create new user", async () => {
           await starter.createUser(state, user, password);

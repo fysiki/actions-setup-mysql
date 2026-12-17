@@ -35887,6 +35887,45 @@ var mysqlVersions = [
 	}
 ];
 
+var debianVersions = [
+	{
+		arch: "x64",
+		distribution: "mysql",
+		os: "debian-13",
+		sha256: "d0142fc30e04bae7f15a46567238adf8956acccd35c5bca6e448322644536e3d",
+		url: "https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.9-linux-glibc2.28-x86_64-minimal.tar.xz",
+		version: "8.4.9",
+		archiveFormat: "oracle-tar-xz"
+	}
+];
+
+// Parse data, never source /etc/os-release as shell code.
+function getDebianPlatform(release) {
+    const values = new Map();
+    for (const line of release.split(/\r?\n/)) {
+        const match = line.match(/^([A-Z_]+)=(.*)$/);
+        if (match) {
+            values.set(match[1], match[2].replace(/^(["'])(.*)\1$/, "$2"));
+        }
+    }
+    return values.get("ID") === "debian" && values.get("VERSION_ID") === "13"
+        ? "debian-13"
+        : "unknown";
+}
+// On x86_64 Debian's t64 transition does not change libaio's ABI.
+// The Oracle generic binary still requests libaio.so.1. Keep the compatibility
+// name private to this tool; never change /usr/lib or the system linker config.
+function prepareDebianRuntime(toolPath, libaio = "/usr/lib/x86_64-linux-gnu/libaio.so.1t64") {
+    if (!fs.existsSync(libaio)) {
+        throw new Error("Debian 13 MySQL requires libaio1t64; see the Debian prerequisites.");
+    }
+    const alias = path.join(toolPath, "lib", "private", "libaio.so.1");
+    if (fs.existsSync(alias)) {
+        return;
+    }
+    fs.symlinkSync(libaio, alias);
+}
+
 var mariadbVersions = [
 	{
 		arch: "arm64",
@@ -38526,7 +38565,11 @@ function determineVersion(distribution, version) {
         distribution = "mariadb";
         version = version.substring("mariadb-".length);
     }
-    const availableVersions = distribution === "mysql" ? mysqlVersions : mariadbVersions;
+    const availableVersions = distribution === "mysql"
+        ? virtualEnv === "debian-13"
+            ? debianVersions
+            : mysqlVersions
+        : mariadbVersions;
     for (const v of availableVersions) {
         if (v.arch == osArch &&
             (v.os == osPlat || v.os == virtualEnv) &&
@@ -38534,26 +38577,30 @@ function determineVersion(distribution, version) {
             return v;
         }
     }
-    throw new Error("unable to get latest version");
+    throw new Error(`No ${distribution} ${version} binary for ${virtualEnv}/${osArch} (${osPlat})`);
 }
 async function getMySQL(distribution, version, githubToken) {
     const selected = determineVersion(distribution, version);
     // check cache
     let toolPath;
-    toolPath = find(selected.distribution, selected.version);
+    const cacheName = selected.os === "debian-13" ? `${selected.distribution}-debian-13` : selected.distribution;
+    toolPath = find(cacheName, selected.version);
     if (!toolPath) {
         // download, extract, cache
-        toolPath = await acquireMySQL(selected);
+        toolPath = await acquireMySQL(selected, cacheName);
         debug(`MySQL tool is cached under ${toolPath}`);
     }
     //
     // prepend the tools path. instructs the agent to prepend for future tasks
     //
+    if (selected.os === "debian-13") {
+        prepareDebianRuntime(toolPath);
+    }
     const bin = path.join(toolPath, "bin");
     addPath(bin);
     return { distribution: selected.distribution, version: selected.version, toolPath };
 }
-async function acquireMySQL(version) {
+async function acquireMySQL(version, cacheName) {
     //
     // Download - a tool installer intimately knows how to get the tool (and construct urls)
     //
@@ -38579,12 +38626,25 @@ async function acquireMySQL(version) {
         throw new Error(`Hash for downloaded MySQL version ${version.version} (${hash}) does not match expected value (${version.sha256})`);
     }
     //
-    // Extract Zstandard compressed tar
+    // Oracle generic archives have one top-level directory, unlike build-mysql.
     //
-    const extPath = version.url.endsWith(".zip")
-        ? await extractZip(downloadPath)
-        : await extractTar(downloadPath, "", ["--use-compress-program", "zstd -d --long=30", "-x"]);
-    return await cacheDir(extPath, version.distribution, version.version);
+    const extPath = version.archiveFormat === "oracle-tar-xz"
+        ? await extractTar(downloadPath, "", ["-xJ", "--strip-components=1"])
+        : version.url.endsWith(".zip")
+            ? await extractZip(downloadPath)
+            : await extractTar(downloadPath, "", [
+                "--use-compress-program",
+                "zstd -d --long=30",
+                "-x",
+            ]);
+    if (version.archiveFormat === "oracle-tar-xz") {
+        for (const program of ["mysql", "mysqld", "mysqladmin"]) {
+            if (!fs.existsSync(path.join(extPath, "bin", program))) {
+                throw new Error(`MySQL archive is missing bin/${program}`);
+            }
+        }
+    }
+    return await cacheDir(extPath, cacheName, version.version);
 }
 async function calculateDigest(filename, algorithm) {
     const hash = await new Promise((resolve, reject) => {
@@ -38600,6 +38660,12 @@ function getImageOS() {
     return process.env["ImageOS"] || "unknown";
 }
 function getVirtualEnvironmentName() {
+    if (osPlat === "linux" && fs.existsSync("/etc/os-release")) {
+        const debian = getDebianPlatform(fs.readFileSync("/etc/os-release", "utf8"));
+        if (debian !== "unknown") {
+            return debian;
+        }
+    }
     const imageOS = getImageOS();
     let match = imageOS.match(/^ubuntu(\d+)/); // e.g. ubuntu18
     if (match) {
@@ -38933,7 +38999,7 @@ function saveState(state) {
     saveState$1(TOOLPATH, state.toolPath);
     saveState$1(ROOT_PASSWORD, state.rootPassword);
 }
-async function startMySQL(mysql, cnf, rootPassword) {
+async function startMySQL(mysql, cnf, rootPassword, bindAddress = "*") {
     // configure mysqld
     const baseDir = await mkdtemp();
     const config = parse(`[mysqld]\n${cnf}`);
@@ -39035,7 +39101,11 @@ async function startMySQL(mysql, cnf, rootPassword) {
         const err = await open$1(logFile, "a");
         try {
             info("start MySQL database");
-            const subprocess = child.spawn(path.join(mysql.toolPath, "bin", `mysqld${binExt}`), [`--defaults-file=${baseDir}${sep}etc${sep}my.cnf`, "--user=root", "--bind-address=*"], {
+            const subprocess = child.spawn(path.join(mysql.toolPath, "bin", `mysqld${binExt}`), [
+                `--defaults-file=${baseDir}${sep}etc${sep}my.cnf`,
+                "--user=root",
+                `--bind-address=${bindAddress}`,
+            ], {
                 detached: true,
                 stdio: ["ignore", out.fd, err.fd],
             });
@@ -39193,7 +39263,10 @@ async function verboseHelp(mysql) {
 // based on https://dev.mysql.com/doc/refman/8.0/en/creating-ssl-files-using-openssl.html
 async function setupTls(mysql, baseDir) {
     const datadir = `${baseDir}${sep}var`;
-    const openssl = `${mysql.toolPath}${sep}bin${sep}openssl${binExt}`;
+    const bundledOpenSSL = `${mysql.toolPath}${sep}bin${sep}openssl${binExt}`;
+    const openssl = os.platform() === "linux" && !fs.existsSync(bundledOpenSSL)
+        ? await which("openssl", true)
+        : bundledOpenSSL;
     const options = {};
     process.env["LD_LIBRARY_PATH"] = `${mysql.toolPath}${sep}lib`;
     process.env["DYLD_LIBRARY_PATH"] = `${mysql.toolPath}${sep}lib`;
@@ -39336,13 +39409,14 @@ async function run() {
         const autoStart = getBooleanInput("auto-start");
         const cnf = getInput("my-cnf");
         const rootPassword = getInput("root-password");
+        const bindAddress = getInput("bind-address");
         const user = getInput("user");
         const password = getInput("password");
         const mysql = await group("install MySQL", async () => {
             return getMySQL(distribution, version, githubToken);
         });
         if (autoStart) {
-            const state = await startMySQL(mysql, cnf, rootPassword);
+            const state = await startMySQL(mysql, cnf, rootPassword, bindAddress);
             if (user) {
                 await group("create new user", async () => {
                     await createUser(state, user, password);

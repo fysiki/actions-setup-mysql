@@ -4,6 +4,8 @@
   "compilerOptions": {
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "noEmitOnError": true,
     "outDir": "./dist",
     "rootDir": "./src"
   },
